@@ -4,6 +4,32 @@ Use-case transformations and a job that combine the Crosswalk Data PDI plugins w
 something a data team actually runs; together they show secret handling, SaaS ingestion, privacy, data quality and
 lakehouse analytics in plain PDI, with no external engines or servers.
 
+## One command: build, install and verify everything
+
+`single-node.sh` sets everything up on one machine (macOS or Linux) and checks it works:
+
+```bash
+./single-node.sh --pdi ~/pdi/data-integration
+```
+
+It builds the five plugins from their `main` branches (with unit tests), installs them into that PDI's `plugins/`
+folder, starts a local mock Vault, runs every plugin sample and this showcase through Pan and Kitchen, checks the
+results against known-good values (row counts, an independent hash, credentials that reach the transformation but
+never the log) and prints a pass/fail summary. Logs go to `single-node-logs/<timestamp>/`.
+
+| Option | Effect |
+|---|---|
+| `--pdi <dir>` | PDI 10.x `data-integration` folder (default `$PDI_HOME`, else `~/Downloads/pdi-ce-10.1-S/data-integration`) |
+| `--dev <dir>` | folder holding the plugin repos (default: the parent of this repo) |
+| `--skip-build` | install and verify the zips already built |
+| `--skip-tests` | build without unit tests |
+| `--offline` | skip the checks that call the public test API dummyjson.com |
+| `--all-platforms` | bundle DuckDB's Delta/Iceberg extensions for every platform (default: this machine only, much smaller) |
+| `--keep-output` | keep the files the samples write |
+
+It needs Java 17+, Maven (unless `--skip-build`) and python3. It replaces the five plugin folders in the PDI you point
+it at, so use a test installation.
+
 ## Prerequisites
 
 PDI 9.4+ (tested on PDI CE 10.1) with these plugins in `data-integration/plugins/`:

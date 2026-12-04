@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info>
+    <name>01 - Onboard customers from a SaaS API</name>
+    <description>Ingests every user from a paginated SaaS API, masks personal data, enriches it and lands it in the lake with a quality profile.</description>
+    <extended_description/>
+    <trans_version/>
+    <trans_type>Normal</trans_type>
+    <parameters><parameter><name>MASKING_KEY</name><default_value/><description>Secret key for keyed hashing; supplied from Vault by run-showcase.kjb</description></parameter></parameters>
+    <size_rowset>10000</size_rowset>
+  </info>
+  <notepads>
+    <notepad>
+      <note>Onboard customers from a SaaS API  (REST API Input + Data Masking + Data Profiling + Parquet Output)
+
+1. REST API Input pulls every user from https://dummyjson.com/users, following offset pagination and mapping
+   nested JSON (address.city, bank.cardNumber ...) to typed fields. The plaintext password field is never read.
+2. Data Masking protects personal data with the key ${MASKING_KEY} (from Vault when run by the job):
+   SSN -&gt; joinable keyed hash (person_key); e-mail, phone, card, IBAN partially masked; names reduced to an initial;
+   birth date generalized to the year; street removed; IP redacted.
+3. Standard PDI steps enrich it: Number Range (age bands), Value Mapper (gender codes), Get System Info (load time),
+   Select Values (curated column set).
+4. The result is copied to Parquet Output (curated, typed, ZSTD) and to Data Profiling, whose report checks the feed.</note>
+      <xloc>40</xloc><yloc>330</yloc><width>980</width><heigth>170</heigth>
+      <fontname/><fontsize>-1</fontsize><fontbold>N</fontbold><fontitalic>N</fontitalic>
+      <fontcolorred>14</fontcolorred><fontcolorgreen>58</fontcolorgreen><fontcolorblue>90</fontcolorblue>
+      <backgroundcolorred>201</backgroundcolorred><backgroundcolorgreen>232</backgroundcolorgreen><backgroundcolorblue>251</backgroundcolorblue>
+      <bordercolorred>14</bordercolorred><bordercolorgreen>58</bordercolorgreen><bordercolorblue>90</bordercolorblue>
+      <drawshadow>Y</drawshadow>
+    </notepad>
+  </notepads>
+  <order>
+    <hop><from>Read users from SaaS API</from><to>Mask personal data</to><enabled>Y</enabled></hop>
+    <hop><from>Mask personal data</from><to>Age band</to><enabled>Y</enabled></hop>
+    <hop><from>Age band</from><to>Gender code</to><enabled>Y</enabled></hop>
+    <hop><from>Gender code</from><to>Load timestamp</to><enabled>Y</enabled></hop>
+    <hop><from>Load timestamp</from><to>Curated columns</to><enabled>Y</enabled></hop>
+    <hop><from>Curated columns</from><to>Write curated customers (Parquet)</to><enabled>Y</enabled></hop>
+    <hop><from>Curated columns</from><to>Profile the feed</to><enabled>Y</enabled></hop>
+    <hop><from>Profile the feed</from><to>Write data quality profile (CSV)</to><enabled>Y</enabled></hop>
+  </order>
+  <step>
+    <name>Read users from SaaS API</name>
+    <type>RestApiInput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <url>https://dummyjson.com/users</url>
+    <method>GET</method>
+    <records_path>users</records_path>
+    <auth_type>NONE</auth_type>
+    <pagination>OFFSET</pagination>
+    <page_parameter>skip</page_parameter>
+    <first_page>0</first_page>
+    <size_parameter>limit</size_parameter>
+    <page_size>50</page_size>
+    <max_pages>0</max_pages>
+    <delay_ms>200</delay_ms>
+    <connect_timeout>30</connect_timeout>
+    <read_timeout>60</read_timeout>
+    <max_retries>3</max_retries>
+    <headers/>
+    <parameters></parameters>
+    <fields><field><name>user_id</name><path>id</path><type>Integer</type><format/></field><field><name>first_name</name><path>firstName</path><type>String</type><format/></field><field><name>last_name</name><path>lastName</path><type>String</type><format/></field><field><name>age</name><path>age</path><type>Integer</type><format/></field><field><name>gender</name><path>gender</path><type>String</type><format/></field><field><name>email</name><path>email</path><type>String</type><format/></field><field><name>phone</name><path>phone</path><type>String</type><format/></field><field><name>birth_date</name><path>birthDate</path><type>Date</type><format>yyyy-M-d</format></field><field><name>street</name><path>address.address</path><type>String</type><format/></field><field><name>city</name><path>address.city</path><type>String</type><format/></field><field><name>state</name><path>address.stateCode</path><type>String</type><format/></field><field><name>country</name><path>address.country</path><type>String</type><format/></field><field><name>card_number</name><path>bank.cardNumber</path><type>String</type><format/></field><field><name>card_type</name><path>bank.cardType</path><type>String</type><format/></field><field><name>iban</name><path>bank.iban</path><type>String</type><format/></field><field><name>ssn</name><path>ssn</path><type>String</type><format/></field><field><name>ip_address</name><path>ip</path><type>String</type><format/></field><field><name>company</name><path>company.name</path><type>String</type><format/></field><field><name>department</name><path>company.department</path><type>String</type><format/></field><field><name>job_title</name><path>company.title</path><type>String</type><format/></field><field><name>role</name><path>role</path><type>String</type><format/></field></fields>
+    <GUI><xloc>40</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Mask personal data</name>
+    <type>DataMasking</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <secret_key>${MASKING_KEY}</secret_key>
+    <rules><rule><field>ssn</field><method>hash</method><keep_first/><keep_last/><mask_character>*</mask_character><setting>16</setting><output_field>person_key</output_field></rule><rule><field>first_name</field><method>partial</method><keep_first>1</keep_first><keep_last>0</keep_last><mask_character>*</mask_character><setting/><output_field/></rule><rule><field>last_name</field><method>partial</method><keep_first>1</keep_first><keep_last>0</keep_last><mask_character>*</mask_character><setting/><output_field/></rule><rule><field>email</field><method>email</method><keep_first/><keep_last/><mask_character>*</mask_character><setting>Y</setting><output_field/></rule><rule><field>phone</field><method>partial</method><keep_first>0</keep_first><keep_last>4</keep_last><mask_character>*</mask_character><setting/><output_field/></rule><rule><field>card_number</field><method>partial</method><keep_first>0</keep_first><keep_last>4</keep_last><mask_character>*</mask_character><setting/><output_field/></rule><rule><field>iban</field><method>partial</method><keep_first>2</keep_first><keep_last>4</keep_last><mask_character>*</mask_character><setting/><output_field/></rule><rule><field>birth_date</field><method>generalize_date</method><keep_first/><keep_last/><mask_character>*</mask_character><setting>YEAR</setting><output_field/></rule><rule><field>street</field><method>nullify</method><keep_first/><keep_last/><mask_character>*</mask_character><setting/><output_field/></rule><rule><field>ip_address</field><method>redact</method><keep_first/><keep_last/><mask_character>*</mask_character><setting>0.0.0.0</setting><output_field/></rule></rules>
+    <GUI><xloc>220</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Age band</name>
+    <type>NumberRange</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <inputField>age</inputField>
+    <outputField>age_band</outputField>
+    <fallBackValue>unknown</fallBackValue>
+    <rules><rule><lower_bound>0</lower_bound><upper_bound>25</upper_bound><value>18-24</value></rule><rule><lower_bound>25</lower_bound><upper_bound>35</upper_bound><value>25-34</value></rule><rule><lower_bound>35</lower_bound><upper_bound>45</upper_bound><value>35-44</value></rule><rule><lower_bound>45</lower_bound><upper_bound>55</upper_bound><value>45-54</value></rule><rule><lower_bound>55</lower_bound><upper_bound>65</upper_bound><value>55-64</value></rule><rule><lower_bound>65</lower_bound><upper_bound>200</upper_bound><value>65+</value></rule></rules>
+    <GUI><xloc>400</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Gender code</name>
+    <type>ValueMapper</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <field_to_use>gender</field_to_use>
+    <target_field>gender_code</target_field>
+    <non_match_default>U</non_match_default>
+    <fields><field><source_value>female</source_value><target_value>F</target_value></field><field><source_value>male</source_value><target_value>M</target_value></field></fields>
+    <GUI><xloc>560</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Load timestamp</name>
+    <type>SystemInfo</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <fields><field><name>ingested_at</name><type>system date (fixed)</type></field></fields>
+    <GUI><xloc>720</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Curated columns</name>
+    <type>SelectValues</type>
+    <description/>
+    <distribute>N</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <fields><field><name>person_key</name><rename>person_key</rename><length>-2</length><precision>-2</precision></field><field><name>first_name</name><rename>first_name</rename><length>-2</length><precision>-2</precision></field><field><name>last_name</name><rename>last_name</rename><length>-2</length><precision>-2</precision></field><field><name>age_band</name><rename>age_band</rename><length>-2</length><precision>-2</precision></field><field><name>gender_code</name><rename>gender</rename><length>-2</length><precision>-2</precision></field><field><name>email</name><rename>email</rename><length>-2</length><precision>-2</precision></field><field><name>phone</name><rename>phone</rename><length>-2</length><precision>-2</precision></field><field><name>birth_date</name><rename>birth_year_start</rename><length>-2</length><precision>-2</precision></field><field><name>city</name><rename>city</rename><length>-2</length><precision>-2</precision></field><field><name>state</name><rename>state</rename><length>-2</length><precision>-2</precision></field><field><name>country</name><rename>country</rename><length>-2</length><precision>-2</precision></field><field><name>card_number</name><rename>card_number</rename><length>-2</length><precision>-2</precision></field><field><name>card_type</name><rename>card_type</rename><length>-2</length><precision>-2</precision></field><field><name>iban</name><rename>iban</rename><length>-2</length><precision>-2</precision></field><field><name>ip_address</name><rename>ip_address</rename><length>-2</length><precision>-2</precision></field><field><name>company</name><rename>company</rename><length>-2</length><precision>-2</precision></field><field><name>department</name><rename>department</rename><length>-2</length><precision>-2</precision></field><field><name>job_title</name><rename>job_title</rename><length>-2</length><precision>-2</precision></field><field><name>role</name><rename>role</rename><length>-2</length><precision>-2</precision></field><field><name>ingested_at</name><rename>ingested_at</rename><length>-2</length><precision>-2</precision></field><select_unspecified>N</select_unspecified></fields>
+    <GUI><xloc>880</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Write curated customers (Parquet)</name>
+    <type>DuckDBParquetOutput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <filename>${Internal.Entry.Current.Directory}/output/curated/customers_masked</filename>
+    <extension>parquet</extension>
+    <overwrite>Y</overwrite>
+    <create_parent_folder>Y</create_parent_folder>
+    <include_date>N</include_date>
+    <include_time>N</include_time>
+    <specify_date_format>N</specify_date_format>
+    <date_format/>
+    <add_to_result>Y</add_to_result>
+    <compression>ZSTD</compression>
+    <row_group_size/>
+    <memory_limit/>
+    <fields>
+      <field><stream_name>person_key</stream_name><column>person_key</column><parquet_type>VARCHAR</parquet_type><precision/><scale/></field>
+      <field><stream_name>age_band</stream_name><column>age_band</column><parquet_type>VARCHAR</parquet_type><precision/><scale/></field>
+      <field><stream_name>birth_year_start</stream_name><column>birth_year_start</column><parquet_type>DATE</parquet_type><precision/><scale/></field>
+      <field><stream_name>ingested_at</stream_name><column>ingested_at</column><parquet_type>TIMESTAMP WITH TIME ZONE</parquet_type><precision/><scale/></field>
+      <field><stream_name>first_name</stream_name><column>first_name</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>last_name</stream_name><column>last_name</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>gender</stream_name><column>gender</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>email</stream_name><column>email</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>phone</stream_name><column>phone</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>city</stream_name><column>city</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>state</stream_name><column>state</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>country</stream_name><column>country</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>card_number</stream_name><column>card_number</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>card_type</stream_name><column>card_type</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>iban</stream_name><column>iban</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>ip_address</stream_name><column>ip_address</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>company</stream_name><column>company</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>department</stream_name><column>department</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>job_title</stream_name><column>job_title</column><parquet_type/><precision/><scale/></field>
+      <field><stream_name>role</stream_name><column>role</column><parquet_type/><precision/><scale/></field>
+    </fields>
+    <GUI><xloc>1060</xloc><yloc>60</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Profile the feed</name>
+    <type>DataProfiling</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <top_n>3</top_n>
+    <exact_distinct_limit>100000</exact_distinct_limit>
+    <profile_patterns>Y</profile_patterns>
+    <fields/>
+    <GUI><xloc>1060</xloc><yloc>220</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Write data quality profile (CSV)</name>
+    <type>TextFileOutput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <enclosure_forced>N</enclosure_forced>
+    <enclosure_fix_disabled>N</enclosure_fix_disabled>
+    <header>Y</header>
+    <footer>N</footer>
+    <format>UNIX</format>
+    <compression>None</compression>
+    <encoding>UTF-8</encoding>
+    <endedLine/>
+    <fileNameInField>N</fileNameInField>
+    <fileNameField/>
+    <create_parent_folder>Y</create_parent_folder>
+    <file>
+      <name>${Internal.Entry.Current.Directory}/output/customers_profile</name>
+      <is_command>N</is_command>
+      <servlet_output>N</servlet_output>
+      <do_not_open_new_file_init>Y</do_not_open_new_file_init>
+      <extention>csv</extention>
+      <append>N</append>
+      <split>N</split>
+      <haspartno>N</haspartno>
+      <add_date>N</add_date>
+      <add_time>N</add_time>
+      <SpecifyFormat>N</SpecifyFormat>
+      <date_time_format/>
+      <add_to_result_filenames>Y</add_to_result_filenames>
+      <pad>N</pad>
+      <fast_dump>N</fast_dump>
+      <splitevery>0</splitevery>
+    </file>
+    <fields>
+      <field><name>field_name</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>field_type</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>row_count</name><type>Integer</type><format>0</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>null_count</name><type>Integer</type><format>0</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>null_percent</name><type>Number</type><format>0.00</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>distinct_count</name><type>Integer</type><format>0</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>min_value</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>max_value</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>top_values</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>top_patterns</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+    </fields>
+    <GUI><xloc>1240</xloc><yloc>220</yloc><draw>Y</draw></GUI>
+  </step>
+</transformation>

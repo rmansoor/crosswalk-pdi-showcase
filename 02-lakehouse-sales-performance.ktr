@@ -1,0 +1,248 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info>
+    <name>02 - Lakehouse sales performance</name>
+    <description>Month-over-month revenue by country and category from Iceberg, Delta Lake and Parquet, with alerts for declining segments.</description>
+    <extended_description/>
+    <trans_version/>
+    <trans_type>Normal</trans_type>
+    <parameters/>
+    <size_rowset>10000</size_rowset>
+  </info>
+  <notepads>
+    <notepad>
+      <note>Lakehouse sales performance  (Parquet Input for Iceberg + DuckDB SQL over Delta Lake and Parquet)
+
+1. Parquet Input reads the customer table from Apache Iceberg (table format ICEBERG) - offline, with the bundled
+   DuckDB extensions, even if the table folder was moved.
+2. DuckDB SQL loads those customers as a table and, in one query, joins the order history (partitioned Parquet)
+   and the product catalog (Delta Lake, latest version), then computes month-over-month growth with LAG().
+3. Standard PDI steps take over: Number Range classifies the trend, the result is copied to the full report
+   and to Filter Rows, which sends declining segments to an alert file and to the log.</note>
+      <xloc>40</xloc><yloc>330</yloc><width>980</width><heigth>130</heigth>
+      <fontname/><fontsize>-1</fontsize><fontbold>N</fontbold><fontitalic>N</fontitalic>
+      <fontcolorred>14</fontcolorred><fontcolorgreen>58</fontcolorgreen><fontcolorblue>90</fontcolorblue>
+      <backgroundcolorred>201</backgroundcolorred><backgroundcolorgreen>232</backgroundcolorgreen><backgroundcolorblue>251</backgroundcolorblue>
+      <bordercolorred>14</bordercolorred><bordercolorgreen>58</bordercolorgreen><bordercolorblue>90</bordercolorblue>
+      <drawshadow>Y</drawshadow>
+    </notepad>
+  </notepads>
+  <order>
+    <hop><from>Read customers (Iceberg)</from><to>Month-over-month revenue (SQL)</to><enabled>Y</enabled></hop>
+    <hop><from>Month-over-month revenue (SQL)</from><to>Classify trend</to><enabled>Y</enabled></hop>
+    <hop><from>Classify trend</from><to>Write performance report (CSV)</to><enabled>Y</enabled></hop>
+    <hop><from>Classify trend</from><to>Declining only</to><enabled>Y</enabled></hop>
+    <hop><from>Declining only</from><to>Alert: declining segments</to><enabled>Y</enabled></hop>
+    <hop><from>Alert: declining segments</from><to>Log alerts</to><enabled>Y</enabled></hop>
+  </order>
+  <step>
+    <name>Read customers (Iceberg)</name>
+    <type>DuckDBParquetInput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <files><name>${Internal.Entry.Current.Directory}/data/lake/iceberg_warehouse/sales/customers</name></files>
+    <union_by_name>Y</union_by_name>
+    <hive_partitioning>N</hive_partitioning>
+    <allow_missing_files>N</allow_missing_files>
+    <include_filename>N</include_filename>
+    <filename_field>filename</filename_field>
+    <row_limit/>
+    <memory_limit/>
+    <table_format>ICEBERG</table_format>
+    <fields>
+      <field><column>customer_id</column><name>customer_id</name><type>Integer</type><format/><length>-1</length><precision>-1</precision></field>
+      <field><column>country_code</column><name>country_code</name><type>String</type><format/><length>-1</length><precision>-1</precision></field>
+      <field><column>segment</column><name>segment</name><type>String</type><format/><length>-1</length><precision>-1</precision></field>
+    </fields>
+    <GUI><xloc>40</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Month-over-month revenue (SQL)</name>
+    <type>DuckDBSQL</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <sql>-- Customers arrive from the Iceberg table as the table "customers"; the product catalog is read from the
+-- Delta Lake table (latest version) and the order history from partitioned Parquet - all offline, in one query.
+WITH orders AS (
+  SELECT customer_id, sku, date_trunc('month', order_ts) AS month,
+         quantity * unit_price * (1 - discount_pct) AS net_amount
+  FROM read_parquet('${Internal.Entry.Current.Directory}/data/orders/**/*.parquet')
+  WHERE status = 'COMPLETED' AND quantity &gt; 0 AND unit_price IS NOT NULL AND customer_id IS NOT NULL
+),
+monthly AS (
+  SELECT strftime(o.month, '%Y-%m') AS month, c.country_code, p.category,
+         CAST(sum(o.net_amount) AS DECIMAL(14, 2)) AS revenue, count(*) AS order_lines
+  FROM orders o
+  JOIN customers c USING (customer_id)
+  JOIN delta_scan('${Internal.Entry.Current.Directory}/data/lake/products_delta') p USING (sku)
+  GROUP BY ALL
+),
+trend AS (
+  SELECT *, lag(revenue) OVER (PARTITION BY country_code, category ORDER BY month) AS previous_revenue
+  FROM monthly
+)
+SELECT month, country_code, category, revenue, previous_revenue, order_lines,
+       CAST(round(100 * (revenue / previous_revenue - 1), 1) AS DOUBLE) AS growth_pct
+FROM trend
+WHERE month = (SELECT max(month) FROM monthly)
+ORDER BY growth_pct</sql>
+    <replace_variables>Y</replace_variables>
+    <input_table>customers</input_table>
+    <memory_limit/>
+    <fields/>
+    <GUI><xloc>240</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Classify trend</name>
+    <type>NumberRange</type>
+    <description/>
+    <distribute>N</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <inputField>growth_pct</inputField>
+    <outputField>trend</outputField>
+    <fallBackValue>New</fallBackValue>
+    <rules><rule><lower_bound>-1000000</lower_bound><upper_bound>-10</upper_bound><value>Declining</value></rule><rule><lower_bound>-10</lower_bound><upper_bound>10</upper_bound><value>Stable</value></rule><rule><lower_bound>10</lower_bound><upper_bound>1000000</upper_bound><value>Growing</value></rule></rules>
+    <GUI><xloc>440</xloc><yloc>140</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Write performance report (CSV)</name>
+    <type>TextFileOutput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <enclosure_forced>N</enclosure_forced>
+    <enclosure_fix_disabled>N</enclosure_fix_disabled>
+    <header>Y</header>
+    <footer>N</footer>
+    <format>UNIX</format>
+    <compression>None</compression>
+    <encoding>UTF-8</encoding>
+    <endedLine/>
+    <fileNameInField>N</fileNameInField>
+    <fileNameField/>
+    <create_parent_folder>Y</create_parent_folder>
+    <file>
+      <name>${Internal.Entry.Current.Directory}/output/sales_performance</name>
+      <is_command>N</is_command>
+      <servlet_output>N</servlet_output>
+      <do_not_open_new_file_init>Y</do_not_open_new_file_init>
+      <extention>csv</extention>
+      <append>N</append>
+      <split>N</split>
+      <haspartno>N</haspartno>
+      <add_date>N</add_date>
+      <add_time>N</add_time>
+      <SpecifyFormat>N</SpecifyFormat>
+      <date_time_format/>
+      <add_to_result_filenames>Y</add_to_result_filenames>
+      <pad>N</pad>
+      <fast_dump>N</fast_dump>
+      <splitevery>0</splitevery>
+    </file>
+    <fields>
+      <field><name>month</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>country_code</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>category</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>revenue</name><type>BigNumber</type><format>0.00</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>previous_revenue</name><type>BigNumber</type><format>0.00</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>order_lines</name><type>Integer</type><format>0</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>growth_pct</name><type>Number</type><format>0.0</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>trend</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+    </fields>
+    <GUI><xloc>640</xloc><yloc>60</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Declining only</name>
+    <type>FilterRows</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <send_true_to>Alert: declining segments</send_true_to>
+    <send_false_to/>
+    <compare>
+      <condition><negated>N</negated><conditions><condition><negated>N</negated><leftvalue>trend</leftvalue><function>=</function><rightvalue/><value><name>constant</name><type>String</type><text>Declining</text><length>-1</length><precision>-1</precision><isnull>N</isnull><mask/></value></condition></conditions></condition>
+    </compare>
+    <GUI><xloc>640</xloc><yloc>220</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Alert: declining segments</name>
+    <type>TextFileOutput</type>
+    <description/>
+    <distribute>N</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <enclosure_forced>N</enclosure_forced>
+    <enclosure_fix_disabled>N</enclosure_fix_disabled>
+    <header>Y</header>
+    <footer>N</footer>
+    <format>UNIX</format>
+    <compression>None</compression>
+    <encoding>UTF-8</encoding>
+    <endedLine/>
+    <fileNameInField>N</fileNameInField>
+    <fileNameField/>
+    <create_parent_folder>Y</create_parent_folder>
+    <file>
+      <name>${Internal.Entry.Current.Directory}/output/sales_alerts</name>
+      <is_command>N</is_command>
+      <servlet_output>N</servlet_output>
+      <do_not_open_new_file_init>Y</do_not_open_new_file_init>
+      <extention>csv</extention>
+      <append>N</append>
+      <split>N</split>
+      <haspartno>N</haspartno>
+      <add_date>N</add_date>
+      <add_time>N</add_time>
+      <SpecifyFormat>N</SpecifyFormat>
+      <date_time_format/>
+      <add_to_result_filenames>Y</add_to_result_filenames>
+      <pad>N</pad>
+      <fast_dump>N</fast_dump>
+      <splitevery>0</splitevery>
+    </file>
+    <fields>
+      <field><name>month</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>country_code</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>category</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>revenue</name><type>BigNumber</type><format>0.00</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>previous_revenue</name><type>BigNumber</type><format>0.00</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>order_lines</name><type>Integer</type><format>0</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>growth_pct</name><type>Number</type><format>0.0</format><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+      <field><name>trend</name><type>String</type><format/><currency/><decimal>.</decimal><group/><nullif/><trim_type>both</trim_type><length>-1</length><precision>-1</precision></field>
+    </fields>
+    <GUI><xloc>840</xloc><yloc>220</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Log alerts</name>
+    <type>WriteToLog</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning><method>none</method><schema_name/></partitioning>
+    <loglevel>log_level_basic</loglevel>
+    <displayHeader>Y</displayHeader>
+    <limitRows>N</limitRows>
+    <limitRowsNumber>0</limitRowsNumber>
+    <logmessage/>
+    <fields><field><name>country_code</name></field><field><name>category</name></field><field><name>growth_pct</name></field></fields>
+    <GUI><xloc>1040</xloc><yloc>220</yloc><draw>Y</draw></GUI>
+  </step>
+</transformation>

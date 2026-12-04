@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<job>
+  <name>Run the Crosswalk PDI showcase</name>
+  <description>Loads the masking key from Vault, onboards customers from a SaaS API and analyses lakehouse sales.</description>
+  <parameters>
+    <parameter><name>VAULT_ADDR</name><default_value>http://127.0.0.1:8200</default_value><description>Vault address</description></parameter>
+    <parameter><name>VAULT_TOKEN</name><default_value/><description>Vault token (pass at run time; never stored)</description></parameter>
+  </parameters>
+  <notepads>
+    <notepad>
+      <note>Crosswalk PDI showcase
+
+1. Load Secrets reads the masking key from HashiCorp Vault (kv/showcase) into MASKING_KEY - nothing secret is
+   stored in these files. Switch the entry to AWS Secrets Manager or Azure Key Vault without other changes.
+2. Onboard customers: SaaS API -&gt; masking -&gt; enrichment -&gt; curated Parquet + data quality profile.
+3. Lakehouse sales performance: Iceberg + Delta Lake + Parquet -&gt; SQL trends -&gt; report and alerts.
+Any failure goes to the log and aborts the job.</note>
+      <xloc>40</xloc><yloc>220</yloc><width>760</width><heigth>120</heigth>
+      <fontname/><fontsize>-1</fontsize><fontbold>N</fontbold><fontitalic>N</fontitalic>
+      <fontcolorred>14</fontcolorred><fontcolorgreen>58</fontcolorgreen><fontcolorblue>90</fontcolorblue>
+      <backgroundcolorred>201</backgroundcolorred><backgroundcolorgreen>232</backgroundcolorgreen><backgroundcolorblue>251</backgroundcolorblue>
+      <bordercolorred>14</bordercolorred><bordercolorgreen>58</bordercolorgreen><bordercolorblue>90</bordercolorblue>
+      <drawshadow>Y</drawshadow>
+    </notepad>
+  </notepads>
+  <entries>
+    <entry><name>START</name><description/><type>SPECIAL</type><start>Y</start><dummy>N</dummy><repeat>N</repeat><schedulerType>0</schedulerType><intervalSeconds>0</intervalSeconds><intervalMinutes>60</intervalMinutes><hour>12</hour><minutes>0</minutes><weekDay>1</weekDay><DayOfMonth>1</DayOfMonth>
+
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>40</xloc><yloc>100</yloc></entry>
+    <entry><name>Load masking key from Vault</name><description/><type>LoadSecrets</type>
+      <provider>VAULT</provider>
+      <scope>ROOT_JOB</scope>
+      <vault_address>${VAULT_ADDR}</vault_address>
+      <vault_namespace/>
+      <vault_mount>kv</vault_mount>
+      <vault_role_id/>
+      <vault_token>${VAULT_TOKEN}</vault_token>
+      <secrets><secret><variable>MASKING_KEY</variable><reference>showcase</reference><key>masking_key</key></secret></secrets>
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>200</xloc><yloc>100</yloc></entry>
+    <entry><name>Onboard customers from SaaS API</name><description/><type>TRANS</type>
+      <specification_method>filename</specification_method>
+      <filename>${Internal.Entry.Current.Directory}/01-onboard-customers-from-saas-api.ktr</filename>
+      <arg_from_previous>N</arg_from_previous>
+      <params_from_previous>N</params_from_previous>
+      <exec_per_row>N</exec_per_row>
+      <clear_rows>N</clear_rows>
+      <clear_files>N</clear_files>
+      <set_logfile>N</set_logfile>
+      <loglevel>Basic</loglevel>
+      <cluster>N</cluster>
+      <wait_until_finished>Y</wait_until_finished>
+      <follow_abort_remote>N</follow_abort_remote>
+      <create_parent_folder>N</create_parent_folder>
+      <logging_remote_work>N</logging_remote_work>
+      <run_configuration>Pentaho local</run_configuration>
+      <parameters><pass_all_parameters>Y</pass_all_parameters><parameter><name>MASKING_KEY</name><stream_name/><value>${MASKING_KEY}</value></parameter></parameters>
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>400</xloc><yloc>100</yloc></entry>
+    <entry><name>Lakehouse sales performance</name><description/><type>TRANS</type>
+      <specification_method>filename</specification_method>
+      <filename>${Internal.Entry.Current.Directory}/02-lakehouse-sales-performance.ktr</filename>
+      <arg_from_previous>N</arg_from_previous>
+      <params_from_previous>N</params_from_previous>
+      <exec_per_row>N</exec_per_row>
+      <clear_rows>N</clear_rows>
+      <clear_files>N</clear_files>
+      <set_logfile>N</set_logfile>
+      <loglevel>Basic</loglevel>
+      <cluster>N</cluster>
+      <wait_until_finished>Y</wait_until_finished>
+      <follow_abort_remote>N</follow_abort_remote>
+      <create_parent_folder>N</create_parent_folder>
+      <logging_remote_work>N</logging_remote_work>
+      <run_configuration>Pentaho local</run_configuration>
+      <parameters><pass_all_parameters>Y</pass_all_parameters></parameters>
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>600</xloc><yloc>100</yloc></entry>
+    <entry><name>Success</name><description/><type>SUCCESS</type>
+
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>800</xloc><yloc>100</yloc></entry>
+    <entry><name>Log failure</name><description/><type>WRITE_TO_LOG</type>
+      <logmessage>The showcase failed; see the entries above for the reason.</logmessage>
+      <loglevel>Error</loglevel>
+      <logsubject>Showcase</logsubject>
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>400</xloc><yloc>180</yloc></entry>
+    <entry><name>Abort</name><description/><type>ABORT</type>
+      <message>Showcase failed</message>
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>600</xloc><yloc>180</yloc></entry>
+  </entries>
+  <hops>
+    <hop><from>START</from><to>Load masking key from Vault</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>
+    <hop><from>Load masking key from Vault</from><to>Onboard customers from SaaS API</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>N</unconditional></hop>
+    <hop><from>Onboard customers from SaaS API</from><to>Lakehouse sales performance</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>N</unconditional></hop>
+    <hop><from>Lakehouse sales performance</from><to>Success</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>N</unconditional></hop>
+    <hop><from>Load masking key from Vault</from><to>Log failure</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>N</evaluation><unconditional>N</unconditional></hop>
+    <hop><from>Onboard customers from SaaS API</from><to>Log failure</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>N</evaluation><unconditional>N</unconditional></hop>
+    <hop><from>Lakehouse sales performance</from><to>Log failure</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>N</evaluation><unconditional>N</unconditional></hop>
+    <hop><from>Log failure</from><to>Abort</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>
+  </hops>
+</job>

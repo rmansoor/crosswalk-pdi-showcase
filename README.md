@@ -1,0 +1,83 @@
+# Crosswalk PDI showcase
+
+Use-case transformations and a job that combine the Crosswalk Data PDI plugins with standard PDI steps. Each is
+something a data team actually runs; together they show secret handling, SaaS ingestion, privacy, data quality and
+lakehouse analytics in plain PDI, with no external engines or servers.
+
+## Prerequisites
+
+PDI 9.4+ (tested on PDI CE 10.1) with these plugins in `data-integration/plugins/`:
+
+| Plugin | Provides |
+|---|---|
+| [parquet-plugin](../parquet-plugin) | DuckDB Parquet Input/Output (Parquet, Delta Lake, Iceberg), DuckDB SQL |
+| [data-masking-plugin](../data-masking-plugin) | Data Masking |
+| [data-profiling-plugin](../data-profiling-plugin) | Data Profiling |
+| [rest-api-plugin](../rest-api-plugin) | REST API Input |
+| [secrets-manager-plugin](../secrets-manager-plugin) | Load Secrets (job entry) |
+
+`data/` holds the sample retail data (orders as partitioned Parquet, customers as an Apache Iceberg table, products as
+a Delta Lake table with two versions). Scenario 1 reads the public test API `https://dummyjson.com`. Outputs go to
+`output/`.
+
+## Scenarios
+
+### 1. Onboard customers from a SaaS API — `01-onboard-customers-from-saas-api.ktr`
+
+A partner shares customer records through a REST API; analytics may use them only with personal data protected.
+
+| Step | Plugin / standard | Does |
+|---|---|---|
+| Read users from SaaS API | **REST API Input** | All 208 users, following offset pagination; nested JSON (`address.city`, `bank.cardNumber`) mapped to typed fields. The plaintext `password` field is never read. |
+| Mask personal data | **Data Masking** | SSN → keyed hash `person_key` (joinable across loads), e-mail/phone/card/IBAN partially masked, names reduced to an initial, birth date generalized to the year, street removed, IP redacted. Key: `${MASKING_KEY}`. |
+| Age band / Gender code / Load timestamp / Curated columns | Number Range, Value Mapper, Get System Info, Select Values | Enrichment and the curated column set. |
+| Write curated customers | **Parquet Output** | Typed, ZSTD-compressed Parquet with explicit column types. |
+| Profile the feed → CSV | **Data Profiling**, Text File Output | Completeness, distinct values, top values and patterns of what was loaded. |
+
+```bash
+./pan.sh -file=<repo>/01-onboard-customers-from-saas-api.ktr -param:MASKING_KEY=<secret>
+```
+
+### 2. Lakehouse sales performance — `02-lakehouse-sales-performance.ktr`
+
+Finance wants month-over-month revenue by country and category, with an alert for declining segments, straight from
+the lakehouse.
+
+| Step | Plugin / standard | Does |
+|---|---|---|
+| Read customers (Iceberg) | **DuckDB Parquet Input**, table format ICEBERG | Reads the Iceberg table offline (bundled DuckDB extensions), even after the table folder moved. |
+| Month-over-month revenue | **DuckDB SQL** | One query joins those customers with the order history (partitioned Parquet) and the product catalog (Delta Lake, latest version) and computes growth with `LAG()`. |
+| Classify trend → report / alerts | Number Range, Filter Rows, Text File Output, Write to Log | Declining (< −10%), Stable, Growing; full report, plus declining segments to an alert file and the log. |
+
+```bash
+./pan.sh -file=<repo>/02-lakehouse-sales-performance.ktr
+```
+
+### 3. Orchestration with secrets — `run-showcase.kjb`
+
+**Load Secrets** reads the masking key from HashiCorp Vault (`kv/showcase`, key `masking_key`) into `MASKING_KEY`,
+then runs scenario 1 (passing the key) and scenario 2. Any failure is logged and aborts the job. Nothing secret is
+stored in these files; switch the entry to AWS Secrets Manager or Azure Key Vault without touching the
+transformations.
+
+```bash
+./kitchen.sh -file=<repo>/run-showcase.kjb -param:VAULT_ADDR=https://vault:8200 -param:VAULT_TOKEN=<token>
+```
+
+To try it locally without Vault, start the mock from the secrets plugin's test classes
+(`java -cp target/test-classes com.crosswalkdata.di.job.entries.secrets.MockVault 8200`, token `dev-token`).
+
+## Verified
+
+Run on PDI CE 10.1 and checked against the same logic in SQL / Python:
+
+* Scenario 1: 208 users, 208 distinct `person_key`s equal to an independent HMAC-SHA256 of the SSN; every card and
+  phone shows only its last 4 digits, every IP is redacted, every birth date generalized; no raw personal data in the
+  outputs or the profile report.
+* Scenario 2: all 40 country × category segments match a direct SQL calculation exactly; the 10 declining segments
+  reach the alert file and the log.
+* Job: with a valid Vault token everything runs and the key never appears in the log; with an invalid token the job
+  fails at Load Secrets, logs, aborts and writes nothing.
+
+Licensed plugin builds (the `feat/license-entitlement` branches) refuse to run on a PDI without the plugin-licensing
+runtime, as designed; use the `main` builds on stock PDI.

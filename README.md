@@ -38,7 +38,7 @@ PDI 9.4+ (tested on PDI CE 10.1) with these plugins in `data-integration/plugins
 
 | Plugin | Provides |
 |---|---|
-| [parquet-plugin](../parquet-plugin) | DuckDB Parquet Input/Output (Parquet, Delta Lake, Iceberg), DuckDB SQL |
+| [parquet-plugin](../parquet-plugin) | DuckDB Parquet Input/Output (Parquet, Delta Lake, Iceberg), DuckDB SQL with a visual query builder ([user guide](../parquet-plugin/docs/duckdb-sql.md)) |
 | [data-masking-plugin](../data-masking-plugin) | Data Masking |
 | [data-profiling-plugin](../data-profiling-plugin) | Data Profiling |
 | [rest-api-plugin](../rest-api-plugin) | REST API Input |

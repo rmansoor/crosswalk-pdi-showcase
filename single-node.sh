@@ -11,6 +11,7 @@
 #   --offline        skip the checks that call the public test API https://dummyjson.com
 #   --all-platforms  bundle DuckDB's Delta/Iceberg extensions for every platform (default: this machine only)
 #   --keep-output    keep the files the samples write (default: removed after checking)
+#   --no-docker      skip the CDC checks (they start a throwaway PostgreSQL container when Docker is available)
 #
 # Exit code 0 when every check passes. Logs: <showcase>/single-node-logs/<timestamp>/.
 
@@ -19,7 +20,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DEV="$(cd "$HERE/.." && pwd)"
 PDI="${PDI_HOME:-$HOME/Downloads/pdi-ce-10.1-S/data-integration}"
-BUILD=1; TESTS=1; ONLINE=1; ALL_PLATFORMS=0; KEEP=0
+BUILD=1; TESTS=1; ONLINE=1; ALL_PLATFORMS=0; KEEP=0; DOCKER=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --pdi) PDI="$2"; shift 2 ;;
@@ -29,12 +30,13 @@ while [ $# -gt 0 ]; do
     --offline) ONLINE=0; shift ;;
     --all-platforms) ALL_PLATFORMS=1; shift ;;
     --keep-output) KEEP=1; shift ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    --no-docker) DOCKER=0; shift ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)"; exit 2 ;;
   esac
 done
 
-PLUGINS="parquet-plugin data-masking-plugin data-profiling-plugin rest-api-plugin secrets-manager-plugin"
+PLUGINS="parquet-plugin data-masking-plugin data-profiling-plugin rest-api-plugin secrets-manager-plugin data-quality-plugin cdc-plugin"
 LOGS="$HERE/single-node-logs/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOGS"
 PASSED=0; FAILED=0; SKIPPED=0; RESULTS=()
@@ -51,7 +53,8 @@ record() { # record <PASS|FAIL|SKIP> <name> [detail]
   esac
   printf '   %s %s%s\n' "$1" "$2" "${3:+  ($3)}"
 }
-cleanup() { [ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null; }
+PG_CONTAINER=""
+cleanup() { [ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null; [ -n "$PG_CONTAINER" ] && docker rm -f "$PG_CONTAINER" >/dev/null 2>&1; }
 trap cleanup EXIT
 
 lines() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; } # data rows = lines - 1 (header)
@@ -188,6 +191,43 @@ else record FAIL "Load Secrets" "exit $rc; see $LOGS/secrets.log"; fi
 kitchen secrets-bad "$SS/load-secrets-then-run.kjb" -param:VAULT_ADDR="http://127.0.0.1:$VAULT_PORT" -param:VAULT_TOKEN=wrong; rc=$?
 [ $rc -ne 0 ] && grep -q 'HTTP 403' "$LOGS/secrets-bad.log" && record PASS "Load Secrets fails the job on a bad token" || record FAIL "Load Secrets bad token" "exit $rc"
 
+# ---------------------------------------------------------------- data quality
+step "Data quality"
+QS="$DEV/data-quality-plugin/samples"; rm -rf "$QS/output"
+pan dq "$QS/validate-incoming-orders.ktr"; rc=$?
+issues=$(rows "$QS/output/order_issues.csv"); valid=$(rows "$QS/output/orders_validated.csv")
+if [ $rc -eq 0 ] && [ "$issues" -eq 341 ] && [ "$valid" -eq 29659 ]; then
+  record PASS "Schema Drift Guard + Data Quality Rules (341 defects found)"
+else record FAIL "Data quality sample" "exit $rc, $issues issues, $valid valid"; fi
+
+# ---------------------------------------------------------------- CDC (needs Docker)
+step "Change data capture"
+CS="$DEV/cdc-plugin/samples"
+if [ $DOCKER -eq 1 ] && docker info >/dev/null 2>&1; then
+  PG_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+  PG_CONTAINER="single-node-cdc-$$"
+  docker run -d --name "$PG_CONTAINER" -e POSTGRES_USER=cdc -e POSTGRES_PASSWORD=cdcpass -e POSTGRES_DB=shop \
+    -p "127.0.0.1:$PG_PORT:5432" postgres:16 -c wal_level=logical > "$LOGS/cdc-docker.log" 2>&1
+  for _ in $(seq 1 60); do docker exec "$PG_CONTAINER" pg_isready -U cdc -d shop >/dev/null 2>&1 && break; sleep 1; done; sleep 2
+  docker exec -i "$PG_CONTAINER" psql -U cdc -d shop -q >> "$LOGS/cdc-docker.log" 2>&1 <<'SQL'
+CREATE TABLE public.customers (id int PRIMARY KEY, name text NOT NULL, email text, credit_limit numeric(12,2),
+  active boolean, signup_date date, updated_at timestamp, updated_tz timestamptz);
+ALTER TABLE public.customers REPLICA IDENTITY FULL;
+INSERT INTO public.customers VALUES (1,'Ada Lovelace','ada@example.com',1500.25,true,'2026-01-15',now(),now()),
+  (2,'Grace Hopper','grace@example.com',99999.99,true,'2025-03-09',now(),now());
+SQL
+  cdc() { rm -rf "$CS/output"; pan "cdc-$1" "$CS/capture-customer-changes.ktr" -param:CDC_HOST=127.0.0.1 -param:CDC_PORT="$PG_PORT" -param:CDC_PASSWORD=cdcpass; }
+  rm -rf "$CS/state"
+  cdc snapshot; rc=$?; ops=$(tail -n +2 "$CS/output/customer_changes.csv" 2>/dev/null | cut -d, -f9 | sort | uniq -c | awk '{print $2"="$1}' | tr '\n' ' ')
+  [ $rc -eq 0 ] && [ "$ops" = "SNAPSHOT=2 " ] && record PASS "CDC initial snapshot" "$ops" || record FAIL "CDC snapshot" "exit $rc, $ops"
+  docker exec "$PG_CONTAINER" psql -U cdc -d shop -q -c "INSERT INTO customers VALUES (3,'Alan Turing',NULL,10,true,NULL,NULL,NULL); UPDATE customers SET credit_limit=1 WHERE id=1; DELETE FROM customers WHERE id=2;" >> "$LOGS/cdc-docker.log" 2>&1
+  cdc changes; rc=$?; ops=$(tail -n +2 "$CS/output/customer_changes.csv" 2>/dev/null | cut -d, -f9 | tr '\n' ' ')
+  [ $rc -eq 0 ] && [ "$ops" = "INSERT UPDATE DELETE " ] && record PASS "CDC insert, update, delete in commit order" || record FAIL "CDC changes" "exit $rc, $ops"
+  cdc resume; rc=$?; n=$(rows "$CS/output/customer_changes.csv")
+  [ $rc -eq 0 ] && [ "$n" -eq 0 ] && record PASS "CDC resumes from the saved position (0 new changes)" || record FAIL "CDC resume" "exit $rc, $n rows"
+  rm -rf "$CS/state"
+else record SKIP "CDC checks" "Docker not available or --no-docker"; fi
+
 # ---------------------------------------------------------------- showcase
 step "Showcase"
 X="$DEV/crosswalk-pdi-showcase"; rm -rf "$X/output"
@@ -206,7 +246,7 @@ else record SKIP "Showcase job (SaaS onboarding)" "--offline"; fi
 
 # ---------------------------------------------------------------- tidy up
 if [ $KEEP -eq 0 ]; then
-  rm -rf "$PS/out" "$PS/output" "$MS/output" "$FS/output" "$RS/output" "$SS/output" "$X/output"
+  rm -rf "$PS/out" "$PS/output" "$MS/output" "$FS/output" "$RS/output" "$SS/output" "$X/output" "$QS/output" "$CS/output"
 fi
 
 # ---------------------------------------------------------------- summary

@@ -12,7 +12,7 @@ lakehouse analytics in plain PDI, with no external engines or servers.
 ./single-node.sh --pdi ~/pdi/data-integration
 ```
 
-It builds the five plugins from their `main` branches (with unit tests), installs them into that PDI's `plugins/`
+It builds the seven plugins from their `main` branches (with unit tests), installs them into that PDI's `plugins/`
 folder, starts a local mock Vault, runs every plugin sample and this showcase through Pan and Kitchen, checks the
 results against known-good values (row counts, an independent hash, credentials that reach the transformation but
 never the log) and prints a pass/fail summary. Logs go to `single-node-logs/<timestamp>/`.
@@ -26,8 +26,9 @@ never the log) and prints a pass/fail summary. Logs go to `single-node-logs/<tim
 | `--offline` | skip the checks that call the public test API dummyjson.com |
 | `--all-platforms` | bundle DuckDB's Delta/Iceberg extensions for every platform (default: this machine only, much smaller) |
 | `--keep-output` | keep the files the samples write |
+| `--no-docker` | skip the CDC checks (otherwise they start a throwaway PostgreSQL container when Docker is available) |
 
-It needs Java 17+, Maven (unless `--skip-build`) and python3. It replaces the five plugin folders in the PDI you point
+It needs Java 17+, Maven (unless `--skip-build`) and python3. It replaces the seven plugin folders in the PDI you point
 it at, so use a test installation.
 
 ## Prerequisites

@@ -3,6 +3,7 @@
 #
 #   ./single-node.sh [--pdi <data-integration dir>] [--dev <folder with the plugin repos>]
 #                    [--skip-build] [--skip-tests] [--offline] [--all-platforms] [--keep-output]
+#                    [--no-docker] [--cdc-all] [--any-branch]
 #
 #   --pdi            PDI 10.x data-integration folder (default: $PDI_HOME or ~/Downloads/pdi-ce-10.1-S/data-integration)
 #   --dev            folder holding the repos (default: the parent of this script's folder)
@@ -12,6 +13,10 @@
 #   --all-platforms  bundle DuckDB's Delta/Iceberg extensions for every platform (default: this machine only)
 #   --keep-output    keep the files the samples write (default: removed after checking)
 #   --no-docker      skip the CDC checks (they start a throwaway PostgreSQL container when Docker is available)
+#   --cdc-all        also test CDC on MySQL 8 and SQL Server 2022 in throwaway containers (SQL Server is a
+#                    1.5 GB image, emulated on Apple silicon; needs Maven)
+#   --any-branch     build the repos on whatever branch is checked out (default: stop unless all are on main;
+#                    the license-gated feat/license-entitlement builds refuse to run on a PDI without licensing)
 #
 # Exit code 0 when every check passes. Logs: <showcase>/single-node-logs/<timestamp>/.
 
@@ -20,7 +25,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DEV="$(cd "$HERE/.." && pwd)"
 PDI="${PDI_HOME:-$HOME/Downloads/pdi-ce-10.1-S/data-integration}"
-BUILD=1; TESTS=1; ONLINE=1; ALL_PLATFORMS=0; KEEP=0; DOCKER=1
+BUILD=1; TESTS=1; ONLINE=1; ALL_PLATFORMS=0; KEEP=0; DOCKER=1; CDC_ALL=0; ANY_BRANCH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --pdi) PDI="$2"; shift 2 ;;
@@ -31,7 +36,9 @@ while [ $# -gt 0 ]; do
     --all-platforms) ALL_PLATFORMS=1; shift ;;
     --keep-output) KEEP=1; shift ;;
     --no-docker) DOCKER=0; shift ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    --cdc-all) CDC_ALL=1; shift ;;
+    --any-branch) ANY_BRANCH=1; shift ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)"; exit 2 ;;
   esac
 done
@@ -53,8 +60,14 @@ record() { # record <PASS|FAIL|SKIP> <name> [detail]
   esac
   printf '   %s %s%s\n' "$1" "$2" "${3:+  ($3)}"
 }
-PG_CONTAINER=""
-cleanup() { [ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null; [ -n "$PG_CONTAINER" ] && docker rm -f "$PG_CONTAINER" >/dev/null 2>&1; }
+PG_CONTAINER=""; DB_CONTAINERS=""
+cleanup() {
+  [ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null
+  for c in $PG_CONTAINER $DB_CONTAINERS; do docker rm -f "$c" >/dev/null 2>&1; done
+}
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+# Docker Desktop's credential helper is needed to pull images but is not always on the PATH of a script
+[ -d /Applications/Docker.app/Contents/Resources/bin ] && PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
 trap cleanup EXIT
 
 lines() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; } # data rows = lines - 1 (header)
@@ -82,6 +95,16 @@ for r in $PLUGINS; do
   fi
 done
 
+# ---------------------------------------------------------------- branches
+if [ $BUILD -eq 1 ] && [ $ANY_BRANCH -eq 0 ]; then
+  off_main=""
+  for r in $PLUGINS; do
+    b=$(git -C "$DEV/$r" branch --show-current 2>/dev/null)
+    [ "$b" != "main" ] && off_main="$off_main $r($b)"
+  done
+  [ -n "$off_main" ] && fail_pre "not on main:$off_main. Check out main, or pass --any-branch to build them as they are"
+fi
+
 # ---------------------------------------------------------------- build
 if [ $BUILD -eq 1 ]; then
   step "Build"
@@ -106,7 +129,7 @@ if [ $BUILD -eq 1 ]; then
     extra=""; [ "$r" = "parquet-plugin" ] && extra="$PARQUET_ARGS"
     if ( cd "$DEV/$r" && rm -rf target && mvn $MVN_ARGS $extra ) > "$LOGS/build-$r.log" 2>&1; then
       tests=$(grep -h 'Tests run:' "$DEV/$r"/target/surefire-reports/*.txt 2>/dev/null | awk -F'[:,]' '{s+=$2} END {print s+0}')
-      record PASS "build $r" "$([ $TESTS -eq 1 ] && echo "$tests unit tests" || echo "tests skipped")"
+      record PASS "build $r" "$(git -C "$DEV/$r" branch --show-current), $([ $TESTS -eq 1 ] && echo "$tests unit tests" || echo "tests skipped")"
     else
       record FAIL "build $r" "see $LOGS/build-$r.log"
     fi
@@ -205,7 +228,7 @@ else record FAIL "Data quality sample" "exit $rc, $issues issues, $valid valid";
 step "Change data capture"
 CS="$DEV/cdc-plugin/samples"
 if [ $DOCKER -eq 1 ] && docker info >/dev/null 2>&1; then
-  PG_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+  PG_PORT=$(free_port)
   PG_CONTAINER="single-node-cdc-$$"
   docker run -d --name "$PG_CONTAINER" -e POSTGRES_USER=cdc -e POSTGRES_PASSWORD=cdcpass -e POSTGRES_DB=shop \
     -p "127.0.0.1:$PG_PORT:5432" postgres:16 -c wal_level=logical > "$LOGS/cdc-docker.log" 2>&1
@@ -228,6 +251,33 @@ SQL
   [ $rc -eq 0 ] && [ "$n" -eq 0 ] && record PASS "CDC resumes from the saved position (0 new changes)" || record FAIL "CDC resume" "exit $rc, $n rows"
   rm -rf "$CS/state"
 else record SKIP "CDC checks" "Docker not available or --no-docker"; fi
+
+# MySQL and SQL Server: cdc-plugin's database tests run the step end to end against throwaway containers,
+# which the tests set up themselves (user, database, table, SQL Server CDC capture).
+if [ $CDC_ALL -eq 1 ]; then
+  if [ $DOCKER -eq 1 ] && docker info >/dev/null 2>&1 && command -v mvn >/dev/null; then
+    MY_PORT=$(free_port); MS_PORT=$(free_port); MY_C="single-node-mysql-$$"; MS_C="single-node-mssql-$$"
+    DB_CONTAINERS="$MY_C $MS_C"
+    SA_PASSWORD="Sn_$(date +%s)_Aa1!"
+    PLATFORM=""; [ "$(uname -m)" = "arm64" ] || [ "$(uname -m)" = "aarch64" ] && PLATFORM="--platform linux/amd64"
+    echo "   starting MySQL 8 and SQL Server 2022 (the first run downloads the images)"
+    docker run -d --name "$MY_C" -e MYSQL_ROOT_PASSWORD=rootpass -p "127.0.0.1:$MY_PORT:3306" mysql:8.0 --server-id=1 \
+      > "$LOGS/cdc-all-docker.log" 2>&1
+    docker run -d --name "$MS_C" $PLATFORM -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$SA_PASSWORD" -e MSSQL_AGENT_ENABLED=true \
+      -p "127.0.0.1:$MS_PORT:1433" mcr.microsoft.com/mssql/server:2022-latest >> "$LOGS/cdc-all-docker.log" 2>&1
+    ( cd "$DEV/cdc-plugin" && mvn -q test '-Dtest=MySqlCdcIT,SqlServerCdcIT' -Dsurefire.failIfNoSpecifiedTests=false \
+        -Dcdc.mysql.port="$MY_PORT" -Dcdc.mysql.rootPassword=rootpass \
+        -Dcdc.mssql.port="$MS_PORT" -Dcdc.mssql.saPassword="$SA_PASSWORD" ) > "$LOGS/cdc-all.log" 2>&1
+    for t in MySqlCdcIT:"MySQL 8" SqlServerCdcIT:"SQL Server 2022"; do
+      report="$DEV/cdc-plugin/target/surefire-reports/com.crosswalkdata.di.trans.steps.cdc.${t%%:*}.txt"
+      summary=$(grep -h 'Tests run:' "$report" 2>/dev/null | head -1)
+      if echo "$summary" | grep -q 'Tests run: 4, Failures: 0, Errors: 0, Skipped: 0'; then
+        record PASS "CDC on ${t#*:}: Get fields, snapshot, insert/update/delete in order, idle run"
+      else record FAIL "CDC on ${t#*:}" "${summary:-no result}; see $LOGS/cdc-all.log"; fi
+    done
+    for c in $DB_CONTAINERS; do docker rm -f "$c" >/dev/null 2>&1; done; DB_CONTAINERS=""
+  else record SKIP "CDC on MySQL and SQL Server" "needs Docker and Maven"; fi
+fi
 
 # ---------------------------------------------------------------- showcase
 step "Showcase"

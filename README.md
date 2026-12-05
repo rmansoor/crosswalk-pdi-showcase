@@ -27,6 +27,7 @@ never the log) and prints a pass/fail summary. Logs go to `single-node-logs/<tim
 | `--all-platforms` | bundle DuckDB's Delta/Iceberg extensions for every platform (default: this machine only, much smaller) |
 | `--keep-output` | keep the files the samples write |
 | `--no-docker` | skip the CDC checks (otherwise they start a throwaway PostgreSQL container when Docker is available) |
+| `--cdc-all` | also test CDC end to end on MySQL 8 and SQL Server 2022 in throwaway containers (the SQL Server image is about 1.5 GB and emulated on Apple silicon; needs Maven) |
 
 It needs Java 17+, Maven (unless `--skip-build`) and python3. It replaces the seven plugin folders in the PDI you point
 it at, so use a test installation.
@@ -42,6 +43,8 @@ PDI 9.4+ (tested on PDI CE 10.1) with these plugins in `data-integration/plugins
 | [data-profiling-plugin](../data-profiling-plugin) | Data Profiling |
 | [rest-api-plugin](../rest-api-plugin) | REST API Input |
 | [secrets-manager-plugin](../secrets-manager-plugin) | Load Secrets (job entry) |
+| [data-quality-plugin](../data-quality-plugin) | Data Quality Rules, Schema Drift Guard |
+| [cdc-plugin](../cdc-plugin) | CDC Input (PostgreSQL, MySQL, SQL Server; embedded Debezium) |
 
 `data/` holds the sample retail data (orders as partitioned Parquet, customers as an Apache Iceberg table, products as
 a Delta Lake table with two versions). Scenario 1 reads the public test API `https://dummyjson.com`. Outputs go to

@@ -159,6 +159,7 @@ pan pq-02 "$PS/02-curate-orders-for-analytics.ktr"; rc=$?
 pan pq-03 "$PS/03-order-data-quality-gate.ktr"; expect_rows "03 data quality gate (rejected lines)" "$PS/output/rejected_order_lines.csv" 406 $?
 pan pq-04 "$PS/04-customer-rfm-segmentation.ktr"; expect_rows "04 RFM segmentation (DuckDB SQL)" "$PS/output/customer_rfm.csv" 500 $?
 pan pq-05 "$PS/05-top-products-per-country.ktr"; expect_rows "05 top products (DuckDB SQL over files)" "$PS/output/top_products_per_country.csv" 24 $?
+pan pq-06 "$PS/06-revenue-by-country-query-builder.ktr"; expect_rows "06 revenue by country (query builder SQL)" "$PS/output/revenue_by_country_segment_built.csv" 24 $?
 
 # ---------------------------------------------------------------- other plugin samples
 step "Other plugin samples"

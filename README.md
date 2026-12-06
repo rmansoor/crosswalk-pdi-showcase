@@ -32,6 +32,29 @@ never the log) and prints a pass/fail summary. Logs go to `single-node-logs/<tim
 It needs Java 17+, Maven (unless `--skip-build`) and python3. It replaces the seven plugin folders in the PDI you point
 it at, so use a test installation.
 
+## License matrix (licensed builds)
+
+`license-matrix.sh` (or `single-node.sh --licensed <runtime>`) checks the license-gated builds end to end with real
+activations (CWDI-167, epic CWDI-158):
+
+```bash
+./license-matrix.sh --runtime ~/Developer/pdi-entitlements-runtime   # pentaho-kettle with license + license-issuer built
+```
+
+It builds every plugin's `feat/license-entitlement` branch in temporary git worktrees (your checkouts stay as they
+are), makes two private copies of the PDI (`--pdi`, default as above): one with the plugin-licensing runtime added
+and one without it, standing in for PDI CE, installs the licensed builds there, and issues test activations with the
+runtime's development key for: no license, core only, another plugin's grant, all seven expired, all seven valid,
+and all seven ending in 10 days. Then it checks:
+
+| | Licensed | Not licensed (none, core only, other plugin, expired) | PDI CE (no runtime) |
+|---|---|---|---|
+| Real runs (Pan/Kitchen) | run in full; renewal warning in the last 30 days | refused before any output | refused |
+| Preview (Spoon's preview path) | full | 100 rows | 100 rows |
+| Preview of Parquet Output / CDC Input | (not checked) | refused | refused |
+
+Nothing is installed into the PDI you point at. Last run: 91/91 checks on PDI CE 10.1 (2026-12-06).
+
 ## Prerequisites
 
 PDI 9.4+ (tested on PDI CE 10.1) with these plugins in `data-integration/plugins/`:

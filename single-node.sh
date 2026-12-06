@@ -3,7 +3,7 @@
 #
 #   ./single-node.sh [--pdi <data-integration dir>] [--dev <folder with the plugin repos>]
 #                    [--skip-build] [--skip-tests] [--offline] [--all-platforms] [--keep-output]
-#                    [--no-docker] [--cdc-all] [--any-branch]
+#                    [--no-docker] [--cdc-all] [--any-branch] [--licensed <runtime checkout>]
 #
 #   --pdi            PDI 10.x data-integration folder (default: $PDI_HOME or ~/Downloads/pdi-ce-10.1-S/data-integration)
 #   --dev            folder holding the repos (default: the parent of this script's folder)
@@ -15,6 +15,9 @@
 #   --no-docker      skip the CDC checks (they start a throwaway PostgreSQL container when Docker is available)
 #   --cdc-all        also test CDC on MySQL 8 and SQL Server 2022 in throwaway containers (SQL Server is a
 #                    1.5 GB image, emulated on Apple silicon; needs Maven)
+#   --licensed <dir> run the license matrix instead (license-matrix.sh): the feat/license-entitlement builds on
+#                    private copies of this PDI with and without the licensing runtime from <dir>, every license
+#                    state, real runs and previews. Nothing is installed into --pdi.
 #   --any-branch     build the repos on whatever branch is checked out (default: stop unless all are on main;
 #                    the license-gated feat/license-entitlement builds refuse to run on a PDI without licensing)
 #
@@ -25,7 +28,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DEV="$(cd "$HERE/.." && pwd)"
 PDI="${PDI_HOME:-$HOME/Downloads/pdi-ce-10.1-S/data-integration}"
-BUILD=1; TESTS=1; ONLINE=1; ALL_PLATFORMS=0; KEEP=0; DOCKER=1; CDC_ALL=0; ANY_BRANCH=0
+BUILD=1; TESTS=1; ONLINE=1; ALL_PLATFORMS=0; KEEP=0; DOCKER=1; CDC_ALL=0; ANY_BRANCH=0; LICENSED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pdi) PDI="$2"; shift 2 ;;
@@ -38,10 +41,16 @@ while [ $# -gt 0 ]; do
     --no-docker) DOCKER=0; shift ;;
     --cdc-all) CDC_ALL=1; shift ;;
     --any-branch) ANY_BRANCH=1; shift ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    --licensed) LICENSED="$2"; shift 2 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)"; exit 2 ;;
   esac
 done
+
+if [ -n "$LICENSED" ]; then
+  extra=(); [ $ONLINE -eq 0 ] && extra+=(--offline)
+  exec "$HERE/license-matrix.sh" --runtime "$LICENSED" --pdi "$PDI" --dev "$DEV" ${extra[@]+"${extra[@]}"}
+fi
 
 PLUGINS="parquet-plugin data-masking-plugin data-profiling-plugin rest-api-plugin secrets-manager-plugin data-quality-plugin cdc-plugin"
 LOGS="$HERE/single-node-logs/$(date +%Y%m%d-%H%M%S)"
